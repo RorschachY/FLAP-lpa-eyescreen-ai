@@ -1,0 +1,13 @@
+torch
+torchvision
+timm
+pandas
+numpy
+scikit-learn
+h5py
+Pillow
+tqdm
+fastapi
+uvicorn[standard]
+python-multipart
+streamlit
