@@ -608,7 +608,7 @@ def render_header() -> None:
         """
 <div class="app-header">
   <div class="brand-row">
-    <div class="brand-icon">FL</div>
+    <div class="brand-icon">AI</div>
     <div>
       <p class="brand-title">FLAP</p>
       <div class="brand-subtitle">Fundus-Only Lp(a) Predictor</div>
