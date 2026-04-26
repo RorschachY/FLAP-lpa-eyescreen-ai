@@ -608,13 +608,13 @@ def render_header() -> None:
         """
 <div class="app-header">
   <div class="brand-row">
-    <div class="brand-icon">AI</div>
+    <div class="brand-icon">FL</div>
     <div>
-      <p class="brand-title">Lp(a)-EyeScreen AI</p>
-      <div class="brand-subtitle">Fundus-based prescreening for elevated Lipoprotein(a)</div>
+      <p class="brand-title">FLAP</p>
+      <div class="brand-subtitle">Fundus-Only Lp(a) Predictor</div>
     </div>
   </div>
-  <div class="header-note">Research prototype. Confirmatory laboratory Lp(a) testing is required.</div>
+  <div class="header-note">A fundus-image research model for prescreening elevated Lipoprotein(a). Confirmatory laboratory testing is required.</div>
 </div>
 """,
         unsafe_allow_html=True,
@@ -781,7 +781,7 @@ def reset_if_new_file(uploaded_file) -> None:
 
 
 def main() -> None:
-    st.set_page_config(page_title="Lp(a)-EyeScreen AI", layout="wide", initial_sidebar_state="collapsed")
+    st.set_page_config(page_title="FLAP", layout="wide", initial_sidebar_state="collapsed")
     render_css()
     render_header()
     st.write("")
