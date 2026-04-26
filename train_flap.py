@@ -43,48 +43,6 @@ except Exception:  # pragma: no cover
     TabTransformer = None
 
 
-CLINICAL_PRIVILEGED_COLUMNS = [
-    "age",
-    "sexn",
-    "hdl",
-    "ldl",
-    "tg",
-    "apob",
-    "apoa",
-    "crp",
-    "mace_baseline",
-    "mace_incident",
-    "tpwmsemd",
-    "ethnicity",
-    "education",
-    "smoking",
-    "physical_activity",
-    "general_health",
-    "bmi",
-    "wc",
-    "hip",
-    "whr",
-    "hba1c",
-    "hba1c_num",
-    "sbpa",
-    "dbpa",
-    "diabetes",
-    "hypertension",
-    "heart_disease",
-    "stroke",
-    "hba1c_percent",
-    "death_status",
-    "survival_time",
-    "cvd_death",
-    "cancer_death",
-    "other_death",
-    "prbmi",
-    "prwc",
-    "prhip",
-    "prwhr",
-]
-
-
 def set_seed(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
@@ -94,22 +52,14 @@ def set_seed(seed: int) -> None:
     torch.backends.cudnn.benchmark = True
 
 
-def metabolomics_columns(df: pd.DataFrame) -> list[str]:
+def metabolomic_pi_columns(df: pd.DataFrame) -> list[str]:
+    """Return plasma NMR metabolomics columns used as privileged information during pretraining."""
     pattern = re.compile(r"^p(\d+)_i0$")
 
     def sort_key(col: str) -> int:
         return int(pattern.match(col).group(1))
 
     return sorted([c for c in df.columns if pattern.match(c)], key=sort_key)
-
-
-def resolve_feature_columns(df: pd.DataFrame, feature_set: str) -> list[str]:
-    metab = metabolomics_columns(df)
-    if feature_set == "metabolomics":
-        return metab
-    if feature_set == "legacy_privileged":
-        return [c for c in CLINICAL_PRIVILEGED_COLUMNS + metab if c in df.columns]
-    raise ValueError(f"Unknown feature_set: {feature_set}")
 
 
 def build_train_transform(image_size: int) -> transforms.Compose:
@@ -175,7 +125,6 @@ def load_partitions(
     data_csv: str | Path,
     image_root: str | Path,
     lpa_cutoff: float,
-    feature_set: str,
     require_features: bool,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list[str]]:
     df = build_hdf5_image_index(image_root).merge(
@@ -183,8 +132,10 @@ def load_partitions(
         on="eid",
         how="left",
     )
-    feature_cols = resolve_feature_columns(df, feature_set)
-    needed = ["lpa", "split"] + (feature_cols if require_features else [])
+    pi_cols = metabolomic_pi_columns(df)
+    if require_features and not pi_cols:
+        raise ValueError("No metabolomic PI columns found. Expected plasma NMR metabolomics columns named like p1_i0.")
+    needed = ["lpa", "split"] + (pi_cols if require_features else [])
     df = df.dropna(subset=[c for c in needed if c in df.columns]).reset_index(drop=True)
     df["label_bin"] = (df["lpa"].astype(float) >= lpa_cutoff).astype(np.float32)
 
@@ -200,7 +151,7 @@ def load_partitions(
         counts = part["label_bin"].value_counts().to_dict()
         print(f"{name}: n={len(part)} label={counts}")
 
-    return train_df, val_df, ev_df, feature_cols
+    return train_df, val_df, ev_df, pi_cols
 
 
 class FundusDataset(Dataset):
@@ -358,21 +309,20 @@ def make_loader(dataset: Dataset, batch_size: int, workers: int, train: bool) ->
 
 def train_contrastive(args: argparse.Namespace) -> None:
     cfg = FLAPConfig(image_size=args.image_size, lpa_cutoff_nmol_l=args.lpa_cutoff)
-    train_df, val_df, _, feature_cols = load_partitions(
+    train_df, val_df, _, pi_cols = load_partitions(
         args.data_csv,
         args.image_root,
         args.lpa_cutoff,
-        args.feature_set,
         require_features=True,
     )
-    scaler = fit_feature_scaler(train_df, feature_cols)
-    train_ds = FundusDataset(train_df, build_train_transform(args.image_size), feature_cols, scaler)
-    val_ds = FundusDataset(val_df, build_eval_transform(args.image_size), feature_cols, scaler)
+    scaler = fit_feature_scaler(train_df, pi_cols)
+    train_ds = FundusDataset(train_df, build_train_transform(args.image_size), pi_cols, scaler)
+    val_ds = FundusDataset(val_df, build_eval_transform(args.image_size), pi_cols, scaler)
     train_loader = make_loader(train_ds, args.batch_size, args.workers, train=True)
     val_loader = make_loader(val_ds, args.batch_size, args.workers, train=False)
 
     device = torch.device(args.device)
-    model = RetinalMetabolomicContrastiveModel(args.arch, len(feature_cols), args.proj_dim).to(device)
+    model = RetinalMetabolomicContrastiveModel(args.arch, len(pi_cols), args.proj_dim).to(device)
     loss_ntx = NTXentLoss(args.temperature)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.max_epochs)
@@ -398,7 +348,9 @@ def train_contrastive(args: argparse.Namespace) -> None:
                     "img_encoder": model.img_encoder.state_dict(),
                     "tab_encoder": model.tab_encoder.state_dict(),
                     "feature_scaler": scaler,
-                    "feature_cols": feature_cols,
+                    "feature_cols": pi_cols,
+                    "metabolomic_pi_cols": pi_cols,
+                    "pi_source": "plasma_nmr_metabolomics",
                     "config": asdict(cfg) | vars(args),
                     "epoch": epoch,
                     "best_val_loss": best,
@@ -450,7 +402,6 @@ def train_finetune(args: argparse.Namespace) -> None:
         args.data_csv,
         args.image_root,
         args.lpa_cutoff,
-        feature_set="metabolomics",
         require_features=False,
     )
     train_ds = FundusDataset(train_df, build_train_transform(args.image_size))
@@ -572,7 +523,9 @@ def save_predictions(
 
 def parse_args() -> argparse.Namespace:
     base_dir = Path(__file__).resolve().parents[1]
-    parser = argparse.ArgumentParser(description="FLAP training script")
+    parser = argparse.ArgumentParser(
+        description="FLAP training script: metabolomic PI contrastive pretraining and image-only fine-tuning"
+    )
     parser.add_argument("--stage", choices=["pretrain", "finetune"], required=True)
     parser.add_argument("--data-csv", type=Path, default=base_dir / "fundus_baseline3.csv")
     parser.add_argument("--image-root", type=Path, required=True)
@@ -590,7 +543,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--seed", type=int, default=42)
 
-    parser.add_argument("--feature-set", choices=["metabolomics", "legacy_privileged"], default="metabolomics")
     parser.add_argument("--temperature", type=float, default=0.1)
     parser.add_argument("--lambda-alignment", type=float, default=1.0)
     parser.add_argument("--lambda-uniformity", type=float, default=0.1)
